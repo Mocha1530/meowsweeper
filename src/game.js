@@ -9,14 +9,23 @@ export const LEVELS = {
   lion: { name: "Lion", cols: 12, rows: 18, mines: 48 },
 };
 
-export function neighbours(i, { cols, rows }) {
-  const r = Math.floor(i / cols), c = i % cols, out = [];
-  for (let dr = -1; dr <= 1; dr++)
-    for (let dc = -1; dc <= 1; dc++) {
-      const y = r + dr, x = c + dc;
-      if ((dr || dc) && y >= 0 && y < rows && x >= 0 && x < cols) out.push(y * cols + x);
-    }
-  return out;
+// Each board size's neighbour table is built once, then every lookup is an array read.
+const tables = new Map();
+
+function build({ cols, rows }) {
+  return Array.from({ length: cols * rows }, (_, i) => {
+    const r = Math.floor(i / cols), c = i % cols, out = [];
+    for (let y = Math.max(0, r - 1); y <= Math.min(rows - 1, r + 1); y++)
+      for (let x = Math.max(0, c - 1); x <= Math.min(cols - 1, c + 1); x++)
+        if (y !== r || x !== c) out.push(y * cols + x);
+    return out;
+  });
+}
+
+export function neighbours(i, level) {
+  let table = tables.get(level);
+  if (!table) tables.set(level, (table = build(level)));
+  return table[i];
 }
 
 // Mines are placed after the first tap, so that tap always opens an area.

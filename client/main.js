@@ -80,6 +80,7 @@ async function loadScores() {
 
 function newGame() {
   if (game) clearInterval(game.timer);
+  document.querySelector(".confetti")?.remove();
   const key = keys[levelIndex],
     level = LEVELS[key];
   const g = (game = {
@@ -95,7 +96,7 @@ function newGame() {
   });
   $("board").style.setProperty("--cols", level.cols);
   $("board").style.setProperty("--rows", level.rows);
-  $("board").classList.remove("over");
+  $("board").classList.remove("over", "won", "lost");
   g.cells = [...Array(level.cols * level.rows)].map((_, i) => {
     const b = document.createElement("button");
     b.className = "tile";
@@ -121,6 +122,7 @@ function setFlag(g, i, on) {
   if (on) g.flags.add(i);
   else g.flags.delete(i);
   g.cells[i].innerHTML = on ? icon("paw") : "";
+  if (on) navigator.vibrate?.(10);
   updateCount(g);
 }
 
@@ -158,7 +160,7 @@ function send(g, cell, flags) {
       // An earlier move may already have opened this tile.
       if (g !== game || g.over || (!flags && g.open.has(cell))) return;
       const r = await api("tap", { gameId: g.id, level: g.key, cell, flags });
-      if (g === game) apply(g, r);
+      if (g === game) apply(g, r, cell);
     } catch (e) {
       if (g === game) $("result").textContent = e.message;
     } finally {
@@ -168,13 +170,34 @@ function send(g, cell, flags) {
   });
 }
 
-function apply(g, r) {
+// Delay grows with distance from the tapped tile, so changes ripple outwards.
+function ripple(g, el, from, to) {
+  const { cols } = g.level;
+  const distance = Math.hypot((to % cols) - (from % cols), Math.floor(to / cols) - Math.floor(from / cols));
+  el.style.setProperty("--d", `${Math.min(distance * 30, 360)}ms`);
+}
+
+function confetti() {
+  const layer = document.createElement("div");
+  layer.className = "confetti";
+  layer.innerHTML = Array.from({ length: 24 }, () => icon("paw")).join("");
+  for (const paw of layer.children) {
+    paw.style.left = `${Math.random() * 100}%`;
+    paw.style.animationDelay = `${Math.random() * 500}ms`;
+    paw.style.setProperty("--turn", `${Math.random() * 360 - 180}deg`);
+  }
+  $("play").append(layer);
+  setTimeout(() => layer.remove(), 2400);
+}
+
+function apply(g, r, from) {
   $("result").textContent = "";
   for (const [i, n] of r.cells) {
     if (g.open.has(i)) continue;
     if (g.flags.has(i)) setFlag(g, i, false);
     g.open.set(i, n);
-    g.cells[i].className = `tile open n${n}`;
+    g.cells[i].className = `tile open new n${n}`;
+    ripple(g, g.cells[i], from, i);
     g.cells[i].textContent = n || "";
   }
   if (r.status === "playing") {
@@ -191,8 +214,11 @@ function apply(g, r) {
   }
   g.over = true;
   clearInterval(g.timer);
-  $("board").classList.add("over");
+  $("board").classList.add("over", r.status);
+  if (r.status === "won") confetti();
+  else navigator.vibrate?.(120);
   for (const m of r.mines) {
+    ripple(g, g.cells[m], r.hit ?? from, m);
     if (r.status === "won") setFlag(g, m, true);
     else if (!g.flags.has(m)) g.cells[m].innerHTML = icon("cat");
   }
