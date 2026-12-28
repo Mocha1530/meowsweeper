@@ -1,36 +1,9 @@
-import {
-  LEVELS,
-  neighbours,
-  placeMines,
-  count,
-  reveal,
-  isWin,
-} from "./game.js";
+import { LEVELS } from "./game.js";
+import { createSession, verifySession } from "./session.js";
+
+export { Room } from "./room.js";
 
 const json = (data, status = 200) => Response.json(data, { status });
-const enc = new TextEncoder();
-
-async function sign(text, secret) {
-  const key = await crypto.subtle.importKey(
-    "raw",
-    enc.encode(secret),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = await crypto.subtle.sign("HMAC", key, enc.encode(text));
-  return [...new Uint8Array(mac)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function userFrom(req, env) {
-  const [id, exp, mac] = (req.headers.get("Authorization") || "")
-    .replace("Bearer ", "")
-    .split(".");
-  if (!mac || Number(exp) < Date.now()) return null;
-  return mac === (await sign(`${id}.${exp}`, env.SESSION_SECRET)) ? id : null;
-}
 
 async function login(req, env) {
   const { code } = await req.json();
@@ -56,107 +29,7 @@ async function login(req, env) {
   )
     .bind(me.id, me.global_name || me.username)
     .run();
-  const body = `${me.id}.${Date.now() + 12 * 3600e3}`;
-  return json({
-    access_token,
-    session: `${body}.${await sign(body, env.SESSION_SECRET)}`,
-  });
-}
-
-async function tap(req, env, userId) {
-  const { gameId, level: key, cell, flags = [] } = await req.json();
-  if (
-    !Object.hasOwn(LEVELS, key) ||
-    typeof gameId !== "string" ||
-    !/^[0-9a-f-]{36}$/.test(gameId) ||
-    !Array.isArray(flags)
-  )
-    return json({ error: "bad request" }, 400);
-  const level = LEVELS[key];
-  if (!Number.isInteger(cell) || cell < 0 || cell >= level.cols * level.rows)
-    return json({ error: "bad cell" }, 400);
-
-  let game = await env.DB.prepare("SELECT * FROM games WHERE id = ?")
-    .bind(gameId)
-    .first();
-  if (!game) {
-    await env.DB.batch([
-      env.DB.prepare(
-        "DELETE FROM games WHERE user_id = ? AND status != 'won'",
-      ).bind(userId),
-      env.DB.prepare(
-        "INSERT INTO games (id, user_id, level) VALUES (?, ?, ?)",
-      ).bind(gameId, userId, key),
-    ]);
-    game = {
-      user_id: userId,
-      level: key,
-      mines: null,
-      open: "[]",
-      status: "new",
-      started_at: null,
-      version: 0,
-    };
-  }
-  if (
-    game.user_id !== userId ||
-    game.level !== key ||
-    !["new", "playing"].includes(game.status)
-  )
-    return json({ error: "no active game" }, 409);
-
-  const now = Date.now();
-  const before = JSON.parse(game.open);
-  let mines = game.mines && JSON.parse(game.mines);
-  // Reroll boards the first tap would clear outright, which would score 0.00s.
-  while (
-    !mines ||
-    (!game.mines && isWin(reveal([cell], mines, [], level), level))
-  )
-    mines = placeMines(cell, level);
-
-  let targets = [cell];
-  if (before.includes(cell)) {
-    const closed = neighbours(cell, level).filter((n) => !before.includes(n));
-    const flagged = closed.filter((n) => flags.includes(n));
-    if (flagged.length !== count(cell, mines, level))
-      return json({ error: "flags don't match" }, 409);
-    targets = closed.filter((n) => !flags.includes(n));
-  }
-
-  const hit = targets.find((t) => mines.includes(t));
-  const open = reveal(targets, mines, before, level);
-  const status =
-    hit !== undefined ? "lost" : isWin(open, level) ? "won" : "playing";
-  const started = game.started_at ?? now;
-  // const boom = mines.includes(cell);
-  // const open = boom ? JSON.parse(game.open) : reveal(cell, mines, JSON.parse(game.open));
-  // const status = boom ? "lost" : isWin(open) ? "won" : "playing";
-  const time = status === "playing" ? null : now - started;
-
-  // The version check stops two simultaneous taps from overwriting each other.
-  const res = await env.DB.prepare(
-    "UPDATE games SET mines=?, open=?, status=?, started_at=?, time_ms=?, version=version+1 WHERE id=? AND version=?",
-  )
-    .bind(
-      JSON.stringify(mines),
-      JSON.stringify(open),
-      status,
-      started,
-      time,
-      gameId,
-      game.version,
-    )
-    .run();
-  if (!res.meta.changes) return json({ error: "try again" }, 409);
-
-  return json({
-    status,
-    time,
-    hit,
-    cells: open.map((i) => [i, count(i, mines, level)]),
-    mines: status === "playing" ? undefined : mines,
-  });
+  return json({ access_token, session: await createSession(me.id, env.SESSION_SECRET) });
 }
 
 async function leaderboard(env, level) {
@@ -176,20 +49,34 @@ async function leaderboard(env, level) {
   });
 }
 
+// Slash command support. Unused unless an Interactions Endpoint URL points here.
+async function interactions(req, env) {
+  const hex = (h) => Uint8Array.from((h || "").match(/../g) || [], (x) => parseInt(x, 16));
+  const body = await req.text();
+  const key = await crypto.subtle.importKey("raw", hex(env.DISCORD_PUBLIC_KEY), { name: "Ed25519" }, false, ["verify"]);
+  const signed = new TextEncoder().encode(req.headers.get("X-Signature-Timestamp") + body);
+  const ok = await crypto.subtle.verify("Ed25519", key, hex(req.headers.get("X-Signature-Ed25519")), signed);
+  if (!ok) return new Response("bad signature", { status: 401 });
+  // 1 = ping reply, 12 = launch Activity
+  return json({ type: JSON.parse(body).type === 1 ? 1 : 12 });
+}
+
 export default {
   async fetch(req, env) {
-    const { pathname } = new URL(req.url);
-    if (pathname === "/api/config")
-      return json({ clientId: env.DISCORD_CLIENT_ID });
-    if (pathname === "/api/login" && req.method === "POST")
-      return login(req, env);
+    const url = new URL(req.url);
+    const { pathname } = url;
+    if (pathname === "/interactions" && req.method === "POST" && env.DISCORD_PUBLIC_KEY) return interactions(req, env);
+    if (pathname === "/api/config") return json({ clientId: env.DISCORD_CLIENT_ID });
+    if (pathname === "/api/login" && req.method === "POST") return login(req, env);
+    if (pathname === "/api/socket") {
+      const user = url.searchParams.get("user") || "";
+      if (!/^\d{1,20}$/.test(user)) return json({ error: "bad user" }, 400);
+      return env.ROOMS.get(env.ROOMS.idFromName(user)).fetch(req);
+    }
 
-    const userId = await userFrom(req, env);
-    if (!userId) return json({ error: "unauthorized" }, 401);
-    if (pathname === "/api/leaderboard")
-      return leaderboard(env, new URL(req.url).searchParams.get("level"));
-    if (pathname === "/api/tap" && req.method === "POST")
-      return tap(req, env, userId);
+    const bearer = (req.headers.get("Authorization") || "").replace("Bearer ", "");
+    if (!(await verifySession(bearer, env.SESSION_SECRET))) return json({ error: "unauthorized" }, 401);
+    if (pathname === "/api/leaderboard") return leaderboard(env, url.searchParams.get("level"));
     return json({ error: "not found" }, 404);
   },
 };

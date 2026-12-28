@@ -90,7 +90,6 @@ function newGame() {
     open: new Map(),
     flags: new Set(),
     over: false,
-    queue: Promise.resolve(),
     queued: new Set(),
     timer: null,
   });
@@ -112,6 +111,8 @@ function newGame() {
   $("result").textContent = "";
   updateCount(g);
   show("play");
+  // Connect early so the first tap doesn't pay for it.
+  connect().catch(() => {});
 }
 
 function updateCount(g) {
@@ -150,24 +151,61 @@ function press(g, i) {
   }
 }
 
-// Moves are sent one at a time, in the order tapped, so fast tapping isn't lost.
-function send(g, cell, flags) {
+// Moves go down one WebSocket, which keeps them in order without waiting for each reply.
+let connection, lastId = 0;
+const waiting = new Map();
+
+function connect() {
+  return (connection ??= new Promise((resolve, reject) => {
+    const scheme = location.protocol === "https:" ? "wss" : "ws";
+    const ws = new WebSocket(`${scheme}://${location.host}/api/socket?user=${session.split(".")[0]}`);
+    ws.onopen = () => ws.send(JSON.stringify({ auth: session }));
+    ws.onmessage = (e) => {
+      const { id, ready, error, ...result } = JSON.parse(e.data);
+      if (ready) return resolve(ws);
+      const move = waiting.get(id);
+      if (!move) return;
+      waiting.delete(id);
+      clearTimeout(move.timeout);
+      if (error) move.reject(new Error(error));
+      else move.resolve(result);
+    };
+    ws.onclose = (e) => {
+      connection = null;
+      const lost = new Error(e.code === 4001 ? "Session expired, reopen the Activity" : "Connection lost, tap again");
+      reject(lost);
+      for (const move of waiting.values()) {
+        clearTimeout(move.timeout);
+        move.reject(lost);
+      }
+      waiting.clear();
+    };
+  }));
+}
+
+async function request(move) {
+  const ws = await connect();
+  if (ws.readyState !== WebSocket.OPEN) throw new Error("Connection lost, tap again");
+  return new Promise((resolve, reject) => {
+    const id = ++lastId;
+    waiting.set(id, { resolve, reject, timeout: setTimeout(() => ws.close(), 8000) });
+    ws.send(JSON.stringify({ id, ...move }));
+  });
+}
+
+async function send(g, cell, flags) {
   if (g.queued.has(cell)) return;
   g.queued.add(cell);
   g.cells[cell].classList.add("pending");
-  g.queue = g.queue.then(async () => {
-    try {
-      // An earlier move may already have opened this tile.
-      if (g !== game || g.over || (!flags && g.open.has(cell))) return;
-      const r = await api("tap", { gameId: g.id, level: g.key, cell, flags });
-      if (g === game) apply(g, r, cell);
-    } catch (e) {
-      if (g === game) $("result").textContent = e.message;
-    } finally {
-      g.queued.delete(cell);
-      g.cells[cell].classList.remove("pending");
-    }
-  });
+  try {
+    const r = await request({ gameId: g.id, level: g.key, cell, flags });
+    if (g === game && !g.over) apply(g, r, cell);
+  } catch (e) {
+    if (g === game && !g.over) $("result").textContent = e.message;
+  } finally {
+    g.queued.delete(cell);
+    g.cells[cell].classList.remove("pending");
+  }
 }
 
 // Delay grows with distance from the tapped tile, so changes ripple outwards.

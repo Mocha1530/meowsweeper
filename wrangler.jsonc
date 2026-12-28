@@ -1,6 +1,7 @@
 {
 	"name": "meowsweeper",
 	"main": "src/worker.js",
+	"placement": { "mode": "smart" },
 	"compatibility_date": "2026-12-01",
 	"assets": {
 		"directory": "./public"
@@ -14,5 +15,15 @@
 			"database_name": "meowsweeper",
 			"database_id": "4c396d6b-c6e8-4d02-b964-556b7525430c"
 		}
-	]
+	],
+	"durable_objects": {
+		"bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+	"observability": {
+		"logs": {
+			"enabled": true,
+			"invocation_logs": true
+		}
+	}
 }
