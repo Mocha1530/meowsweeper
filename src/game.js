@@ -28,12 +28,17 @@ export function neighbours(i, level) {
   return table[i];
 }
 
+export const DAILY = { name: "Daily", cols: 8, rows: 10, mines: 12 };
+export const DAILY_START = 36;
+
+const random = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n;
+
 // Mines are placed after the first tap, so that tap always opens an area.
-export function placeMines(first, level) {
+export function placeMines(first, level, rand = random) {
   const safe = new Set([first, ...neighbours(first, level)]);
   const pool = [...Array(level.cols * level.rows).keys()].filter((i) => !safe.has(i));
   for (let i = pool.length - 1; i > 0; i--) {
-    const j = crypto.getRandomValues(new Uint32Array(1))[0] % (i + 1);
+    const j = rand(i + 1);
     [pool[i], pool[j]] = [pool[j], pool[i]];
   }
   return pool.slice(0, level.mines);

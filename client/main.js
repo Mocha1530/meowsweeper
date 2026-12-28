@@ -1,9 +1,11 @@
 import { DiscordSDK } from "@discord/embedded-app-sdk";
-import { LEVELS, neighbours } from "../src/game.js";
+import { LEVELS, DAILY, DAILY_START, neighbours } from "../src/game.js";
 
 const $ = (id) => document.getElementById(id);
 const keys = Object.keys(LEVELS);
-let session,
+let sdk,
+  session,
+  scope = "global",
   levelIndex = 0,
   board = "fastest",
   game;
@@ -45,47 +47,77 @@ function setLevel(step) {
   if (!$("times").hidden) loadScores();
 }
 
+function scoreRow(row, mode) {
+  const li = document.createElement("li");
+  if (row.you) li.className = "you";
+  for (const text of [row.rank, row.name, mode === "wins" ? row.score : seconds(row.score)]) {
+    const span = document.createElement("span");
+    span.textContent = text;
+    li.append(span);
+  }
+  return li;
+}
+
 async function loadScores() {
-  const level = keys[levelIndex],
-    mode = board;
-  $("fastest").classList.toggle("on", mode === "fastest");
-  $("wins").classList.toggle("on", mode === "wins");
+  const mode = board, where = scope;
+  const level = mode === "daily" ? "daily" : keys[levelIndex];
+  for (const id of ["fastest", "wins", "daily-tab"]) $(id).classList.toggle("on", id === mode || id === `${mode}-tab`);
+  for (const id of ["global", "server"]) $(id).classList.toggle("on", id === where);
+  $("times-picker").hidden = mode === "daily";
   $("scores").replaceChildren();
   $("empty").textContent = "Loading…";
+  const stale = () => mode !== board || where !== scope || (mode !== "daily" && level !== keys[levelIndex]);
   try {
-    const data = await api(`leaderboard?level=${level}`);
-    if (level !== keys[levelIndex] || mode !== board) return;
-    $("empty").textContent = data[mode].length
-      ? ""
-      : "No clears yet. Be the first.";
-    $("scores").replaceChildren(
-      ...data[mode].map((row, i) => {
-        const li = document.createElement("li");
-        for (const text of [
-          i + 1,
-          row.name,
-          mode === "fastest" ? seconds(row.score) : row.score,
-        ]) {
-          const span = document.createElement("span");
-          span.textContent = text;
-          li.append(span);
-        }
-        return li;
-      }),
-    );
+    const data = await api(`leaderboard?level=${level}&scope=${where}`);
+    if (stale()) return;
+    const rows = data[mode === "wins" ? "wins" : "fastest"];
+    $("empty").textContent = rows.length ? "" : "No clears yet. Be the first.";
+    $("scores").replaceChildren(...rows.map((row) => scoreRow(row, mode)));
   } catch (e) {
-    $("empty").textContent = e.message;
+    if (!stale()) $("empty").textContent = e.message;
   }
 }
 
-function newGame() {
+function addTile(g, i) {
+  const b = document.createElement("button");
+  b.className = "tile";
+  // Holding a finger on a tile flags it. A mouse uses right-click instead.
+  let timer, held = false, touch = false, x, y;
+  const cancel = () => clearTimeout(timer);
+  b.onpointerdown = (e) => {
+    held = false;
+    touch = e.pointerType !== "mouse";
+    if (!touch) return;
+    ({ clientX: x, clientY: y } = e);
+    timer = setTimeout(() => {
+      held = true;
+      toggleFlag(g, i);
+    }, 300);
+  };
+  b.onpointermove = (e) => {
+    if (Math.hypot(e.clientX - x, e.clientY - y) > 10) cancel();
+  };
+  b.onpointerup = b.onpointercancel = b.onpointerleave = cancel;
+  b.onclick = () => {
+    if (held) held = false;
+    else press(g, i);
+  };
+  b.oncontextmenu = (e) => {
+    e.preventDefault();
+    if (!touch) toggleFlag(g, i);
+  };
+  return b;
+}
+
+function newGame(daily = false) {
   if (game) clearInterval(game.timer);
   document.querySelector(".confetti")?.remove();
-  const key = keys[levelIndex],
-    level = LEVELS[key];
+  const key = daily ? "daily" : keys[levelIndex],
+    level = daily ? DAILY : LEVELS[key];
   const g = (game = {
     key,
     level,
+    daily,
     id: crypto.randomUUID(),
     open: new Map(),
     flags: new Set(),
@@ -96,23 +128,42 @@ function newGame() {
   $("board").style.setProperty("--cols", level.cols);
   $("board").style.setProperty("--rows", level.rows);
   $("board").classList.remove("over", "won", "lost");
-  g.cells = [...Array(level.cols * level.rows)].map((_, i) => {
-    const b = document.createElement("button");
-    b.className = "tile";
-    b.onclick = () => press(g, i);
-    b.oncontextmenu = (e) => {
-      e.preventDefault();
-      toggleFlag(g, i);
-    };
-    return b;
-  });
+  g.cells = [...Array(level.cols * level.rows)].map((_, i) => addTile(g, i));
   $("board").replaceChildren(...g.cells);
   $("time").textContent = "0.0s";
-  $("result").textContent = "";
+  $("result").textContent = daily ? "Loading today's board…" : "";
+  $("share").hidden = true;
+  $("again").style.visibility = daily ? "hidden" : "visible";
   updateCount(g);
   show("play");
   // Connect early so the first tap doesn't pay for it.
-  connect().catch(() => {});
+  if (daily) startDaily(g);
+  else connect().catch(() => {});
+}
+
+async function startDaily(g) {
+  $("board").classList.add("loading");
+  try {
+    const r = await request({ daily: true });
+    if (g !== game) return;
+    g.day = r.day;
+    // A finished board is only being looked at again, so skip the celebration.
+    apply(g, r, DAILY_START, r.status !== "playing");
+  } catch (e) {
+    if (g === game) $("result").textContent = e.message;
+  } finally {
+    if (g === game) $("board").classList.remove("loading");
+  }
+}
+
+async function share() {
+  const g = game;
+  const name = g.daily ? `the ${g.day} daily board` : `${g.level.name} (${g.level.cols} × ${g.level.rows})`;
+  try {
+    await sdk.commands.shareLink({ message: `I cleared ${name} in ${seconds(g.time)} on meowsweeper 🐾 Can you beat that?` });
+  } catch {
+    $("result").textContent = "Couldn't open sharing";
+  }
 }
 
 function updateCount(g) {
@@ -198,7 +249,8 @@ async function send(g, cell, flags) {
   g.queued.add(cell);
   g.cells[cell].classList.add("pending");
   try {
-    const r = await request({ gameId: g.id, level: g.key, cell, flags });
+    const move = g.daily ? { daily: true, day: g.day } : { gameId: g.id, level: g.key };
+    const r = await request({ ...move, cell, flags });
     if (g === game && !g.over) apply(g, r, cell);
   } catch (e) {
     if (g === game && !g.over) $("result").textContent = e.message;
@@ -228,7 +280,7 @@ function confetti() {
   setTimeout(() => layer.remove(), 2400);
 }
 
-function apply(g, r, from) {
+function apply(g, r, from, replay = false) {
   $("result").textContent = "";
   for (const [i, n] of r.cells) {
     if (g.open.has(i)) continue;
@@ -240,7 +292,8 @@ function apply(g, r, from) {
   }
   if (r.status === "playing") {
     if (!g.timer) {
-      const start = performance.now();
+      // A resumed daily board carries on from where the clock already is.
+      const start = performance.now() - (g.daily ? r.elapsed : 0);
       g.timer = setInterval(
         () =>
           ($("time").textContent =
@@ -253,7 +306,8 @@ function apply(g, r, from) {
   g.over = true;
   clearInterval(g.timer);
   $("board").classList.add("over", r.status);
-  if (r.status === "won") confetti();
+  if (replay) $("board").classList.remove("won", "lost");
+  else if (r.status === "won") confetti();
   else navigator.vibrate?.(120);
   for (const m of r.mines) {
     ripple(g, g.cells[m], r.hit ?? from, m);
@@ -261,26 +315,30 @@ function apply(g, r, from) {
     else if (!g.flags.has(m)) g.cells[m].innerHTML = icon("cat");
   }
   if (r.hit !== undefined) g.cells[r.hit].classList.add("hit");
+  g.time = r.time;
   $("time").textContent = seconds(r.time);
-  $("result").textContent =
-    r.status === "won" ? "Purrfect clear!" : "You woke a cat.";
+  const lost = g.daily ? "You woke a cat. New board tomorrow." : "You woke a cat.";
+  $("result").textContent = r.status !== "won" ? lost : r.best ? "New personal best!" : "Purrfect clear!";
+  $("share").hidden = r.status !== "won";
 }
 
 async function start() {
   const { clientId } = await api("config");
-  const sdk = new DiscordSDK(clientId);
+  sdk = new DiscordSDK(clientId);
   await sdk.ready();
   const { code } = await sdk.commands.authorize({
     client_id: clientId,
     response_type: "code",
     state: "",
     prompt: "none",
-    scope: ["identify"],
+    // Listing servers is only needed to check the server leaderboard.
+    scope: sdk.guildId ? ["identify", "guilds"] : ["identify"],
   });
-  const login = await api("login", { code });
+  const login = await api("login", { code, guildId: sdk.guildId });
+  $("scope").hidden = !login.guild;
   session = login.session;
   await sdk.commands.authenticate({ access_token: login.access_token });
-  $("start").disabled = $("open-times").disabled = false;
+  $("start").disabled = $("open-times").disabled = $("daily").disabled = false;
   $("start").textContent = "New game";
 }
 
@@ -293,7 +351,18 @@ for (const b of document.querySelectorAll("[data-home]"))
     game = null;
     show("home");
   };
-$("start").onclick = $("again").onclick = newGame;
+$("start").onclick = $("again").onclick = () => newGame();
+$("daily").onclick = () => newGame(true);
+$("share").onclick = share;
+$("daily-tab").onclick = () => {
+  board = "daily";
+  loadScores();
+};
+for (const id of ["global", "server"])
+  $(id).onclick = () => {
+    scope = id;
+    loadScores();
+  };
 $("open-times").onclick = () => {
   show("times");
   loadScores();

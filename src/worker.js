@@ -6,7 +6,7 @@ export { Room } from "./room.js";
 const json = (data, status = 200) => Response.json(data, { status });
 
 async function login(req, env) {
-  const { code } = await req.json();
+  const { code, guildId } = await req.json();
   const tokenRes = await fetch("https://discord.com/api/oauth2/token", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -29,23 +29,48 @@ async function login(req, env) {
   )
     .bind(me.id, me.global_name || me.username)
     .run();
-  return json({ access_token, session: await createSession(me.id, env.SESSION_SECRET) });
+
+  // Only trust the server ID if Discord confirms this player is in it.
+  let guild = null;
+  if (/^\d{1,20}$/.test(guildId || "")) {
+    const res = await fetch("https://discord.com/api/users/@me/guilds", { headers: { Authorization: `Bearer ${access_token}` } });
+    if (res.ok && (await res.json()).some((g) => g.id === guildId)) {
+      guild = guildId;
+      await env.DB.prepare("INSERT OR IGNORE INTO members (guild_id, user_id) VALUES (?, ?)").bind(guild, me.id).run();
+    }
+  }
+  return json({ access_token, guild: Boolean(guild), session: await createSession(me.id, guild, env.SESSION_SECRET) });
 }
 
-async function leaderboard(env, level) {
-  if (!Object.hasOwn(LEVELS, level)) return json({ error: "bad level" }, 400);
-  const top = async (select, order) =>
-    (
-      await env.DB.prepare(
-        `SELECT u.name, ${select} AS score FROM games g JOIN users u ON u.id = g.user_id
-       WHERE g.status = 'won' AND g.level = ? GROUP BY g.user_id ORDER BY score ${order} LIMIT 10`,
-      )
-        .bind(level)
-        .all()
-    ).results;
+async function leaderboard(env, user, params) {
+  const level = params.get("level");
+  const daily = level === "daily";
+  if (!daily && !Object.hasOwn(LEVELS, level)) return json({ error: "bad level" }, 400);
+  const server = params.get("scope") === "server";
+  if (server && !user.guild) return json({ error: "no server" }, 400);
+
+  const top = async (score, order) => {
+    const table = daily ? "daily" : "games";
+    const filter = daily ? "day = ?" : "level = ?";
+    const members = server ? "AND user_id IN (SELECT user_id FROM members WHERE guild_id = ?)" : "";
+    const binds = [daily ? new Date().toISOString().slice(0, 10) : level, ...(server ? [user.guild] : []), user.id];
+    const { results } = await env.DB.prepare(
+      `WITH scores AS (
+         SELECT user_id, ${score} AS score FROM ${table} WHERE status = 'won' AND ${filter} ${members} GROUP BY user_id
+       ), ranked AS (
+         SELECT user_id, score, RANK() OVER (ORDER BY score ${order}) AS rank FROM scores
+       )
+       SELECT u.name, r.score, r.rank, r.user_id = ? AS you FROM ranked r JOIN users u ON u.id = r.user_id
+       WHERE r.rank <= 10 OR you ORDER BY r.rank`
+    ).bind(...binds).all();
+    const rows = results.slice(0, 10);
+    const mine = results.find((r) => r.you);
+    if (mine && !rows.includes(mine)) rows.push(mine);
+    return rows;
+  };
   return json({
-    fastest: await top("MIN(g.time_ms)", "ASC"),
-    wins: await top("COUNT(*)", "DESC"),
+    fastest: await top("MIN(time_ms)", "ASC"),
+    wins: daily ? [] : await top("COUNT(*)", "DESC"),
   });
 }
 
@@ -75,8 +100,9 @@ export default {
     }
 
     const bearer = (req.headers.get("Authorization") || "").replace("Bearer ", "");
-    if (!(await verifySession(bearer, env.SESSION_SECRET))) return json({ error: "unauthorized" }, 401);
-    if (pathname === "/api/leaderboard") return leaderboard(env, url.searchParams.get("level"));
+    const user = await verifySession(bearer, env.SESSION_SECRET);
+    if (!user) return json({ error: "unauthorized" }, 401);
+    if (pathname === "/api/leaderboard") return leaderboard(env, user, url.searchParams);
     return json({ error: "not found" }, 404);
   },
 };

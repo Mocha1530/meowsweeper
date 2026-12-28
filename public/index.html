@@ -268,6 +268,14 @@
   .confetti .i:nth-child(3n+1) { color:#ffc466; }
   @keyframes fall { to { transform:translateY(105dvh) rotate(var(--turn)); opacity:.2; } }
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
+
+  .main.alt { background:var(--card); color:var(--accent); border:1px solid var(--accent); }
+  .outcome { display:flex; align-items:center; justify-content:center; gap:12px; min-height:36px; text-align:center; }
+  #share { height:36px; padding:0 18px; border-radius:18px; background:var(--accent); color:var(--on-accent); font-weight:700; }
+  #board.loading { pointer-events:none; opacity:.5; }
+  .tile { -webkit-touch-callout:none; touch-action:manipulation; }
+  li.you { background:var(--raised); border-radius:10px; }
+  li.you span { color:var(--accent); }
 </style>
 
 <svg hidden>
@@ -320,6 +328,7 @@
     </button>
   </div>
   <button id="start" class="main" disabled>Loading…</button>
+  <button id="daily" class="main alt" disabled>Daily board</button>
   <button id="open-times" class="round" aria-label="Leaderboard" disabled>
     <svg class="i"><use href="#list" /></svg>
   </button>
@@ -341,7 +350,7 @@
     </button>
   </div>
   <div id="board"></div>
-  <div id="result" role="status"></div>
+  <div class="outcome"><div id="result" role="status"></div><button id="share" hidden>Share</button></div>
   <div class="seg">
     <button id="dig" class="on">Dig</button>
     <button id="flag">
@@ -358,7 +367,7 @@
     <h2>Leaderboard</h2>
     <span style="width: 44px"></span>
   </div>
-  <div class="picker">
+  <div id="times-picker" class="picker">
     <button class="round" data-step="-1" aria-label="Easier">
       <svg class="i"><use href="#left-i" /></svg>
     </button>
@@ -369,8 +378,9 @@
   </div>
   <div class="seg">
     <button id="fastest" class="on">Fastest</button
-    ><button id="wins">Most wins</button>
+    ><button id="wins">Most wins</button><button id="daily-tab">Daily</button>
   </div>
+  <div class="seg" id="scope" hidden><button id="global" class="on">Global</button><button id="server">This server</button></div>
   <ol id="scores"></ol>
   <p id="empty"></p>
 </main>

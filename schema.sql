@@ -11,3 +11,11 @@ CREATE TABLE IF NOT EXISTS games (
   version INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS games_won ON games (status, user_id, time_ms);
+CREATE TABLE IF NOT EXISTS daily (
+  day TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'playing',
+  time_ms INTEGER,
+  PRIMARY KEY (day, user_id)
+);
+CREATE TABLE IF NOT EXISTS members (guild_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (guild_id, user_id));
