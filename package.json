@@ -1,0 +1,19 @@
+{
+  "name": "minesweeper-activity",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild client/main.js --bundle --format=esm --minify --outfile=public/app.js",
+    "dev": "npm run build && wrangler dev",
+    "deploy": "npm run build && wrangler deploy",
+    "db:local": "wrangler d1 execute minesweeper --local --file=schema.sql",
+    "db:remote": "wrangler d1 execute minesweeper --remote --file=schema.sql"
+  },
+  "dependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2",
+    "wrangler": "^4.177.0"
+  }
+}

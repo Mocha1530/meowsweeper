@@ -1,0 +1,10 @@
+{
+  "name": "minesweeper-activity",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  "vars": { "DISCORD_CLIENT_ID": "PUT_YOUR_CLIENT_ID" },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "minesweeper", "database_id": "PUT_YOUR_DATABASE_ID" }
+  ]
+}

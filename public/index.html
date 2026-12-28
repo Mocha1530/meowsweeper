@@ -1,0 +1,22 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Minesweeper</title>
+<style>
+  body { margin:0; padding:48px 16px 16px; background:#1e1f22; color:#f2f3f5; font-family:system-ui,sans-serif; text-align:center; }
+  #board { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; width:min(90vw,55vh,360px); margin:12px auto; }
+  #board button { aspect-ratio:1; padding:0; font-size:1.5rem; font-weight:700; touch-action:manipulation; }
+  button { border:0; border-radius:8px; background:#4e5058; color:inherit; padding:10px 14px; cursor:pointer; }
+  #board button.open { background:#2b2d31; }
+  #board button.pending { background:#6d6f78; }
+  button.on { background:#5865f2; }
+  .n1 { color:#6cb6ff !important; } .n2 { color:#57d18c !important; } .n3 { color:#ff7b72 !important; } .n4 { color:#d2a8ff !important; }
+  ol { display:inline-block; text-align:left; }
+</style>
+<div id="status">Loading…</div>
+<div id="board"></div>
+<button id="new">New game</button> <button id="flag">🚩 Flag mode</button>
+<h3>Leaderboard</h3>
+<button id="fastest">Fastest</button> <button id="wins">Most wins</button>
+<br><ol id="scores"></ol>
+<script type="module" src="app.js"></script>
