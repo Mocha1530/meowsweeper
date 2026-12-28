@@ -121,7 +121,7 @@ async function tap(req, env, userId) {
     const flagged = closed.filter((n) => flags.includes(n));
     if (flagged.length !== count(cell, mines, level))
       return json({ error: "flags don't match" }, 409);
-    targets = closed.filter((n) => !flags.include(n));
+    targets = closed.filter((n) => !flags.includes(n));
   }
 
   const hit = targets.find((t) => mines.includes(t));
