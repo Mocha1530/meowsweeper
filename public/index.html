@@ -1,22 +1,351 @@
 <!doctype html>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Minesweeper</title>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>meowsweeper</title>
 <style>
-  body { margin:0; padding:48px 16px 16px; background:#1e1f22; color:#f2f3f5; font-family:system-ui,sans-serif; text-align:center; }
-  #board { display:grid; grid-template-columns:repeat(5,1fr); gap:6px; width:min(90vw,55vh,360px); margin:12px auto; }
-  #board button { aspect-ratio:1; padding:0; font-size:1.5rem; font-weight:700; touch-action:manipulation; }
-  button { border:0; border-radius:8px; background:#4e5058; color:inherit; padding:10px 14px; cursor:pointer; }
-  #board button.open { background:#2b2d31; }
-  #board button.pending { background:#6d6f78; }
-  button.on { background:#5865f2; }
-  .n1 { color:#6cb6ff !important; } .n2 { color:#57d18c !important; } .n3 { color:#ff7b72 !important; } .n4 { color:#d2a8ff !important; }
-  ol { display:inline-block; text-align:left; }
+  :root {
+    --bg: #0b0d14;
+    --card: #141925;
+    --raised: #1d2433;
+    --line: #eef0f514;
+    --text: #eef0f5;
+    --dim: #a3a9b8;
+    --accent: #4fd8eb;
+    --on-accent: #06232a;
+  }
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+    user-select: none;
+  }
+  main {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 16px;
+    min-height: 100dvh;
+    padding: max(56px, var(--discord-safe-area-inset-top, 0px)) 12px
+      max(20px, var(--discord-safe-area-inset-bottom, 0px));
+  }
+  [hidden] {
+    display: none !important;
+  }
+  button {
+    font: inherit;
+    color: inherit;
+    border: 0;
+    background: none;
+    padding: 0;
+    cursor: pointer;
+    touch-action: manipulation;
+  }
+  button:disabled {
+    opacity: 0.45;
+  }
+  .i {
+    width: 22px;
+    height: 22px;
+    fill: currentColor;
+    flex: none;
+  }
+  .round {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border-radius: 50%;
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+  .main {
+    width: min(100%, 320px);
+    height: 52px;
+    border-radius: 26px;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 700;
+  }
+  h1 {
+    margin: 0;
+    font-size: 28px;
+    letter-spacing: 0.01em;
+  }
+  h2 {
+    margin: 0;
+    font-size: 22px;
+  }
+  #home {
+    justify-content: center;
+    gap: 24px;
+  }
+  .logo {
+    width: 128px;
+    height: 128px;
+    fill: var(--accent);
+  }
+  .picker {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: min(100%, 320px);
+    text-align: center;
+  }
+  .level-name {
+    display: block;
+    font-size: 20px;
+    font-weight: 700;
+  }
+  .level-info {
+    display: block;
+    font-size: 13px;
+    color: var(--dim);
+  }
+  .bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: min(100%, 420px);
+  }
+  .stats {
+    display: flex;
+    gap: 20px;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+  .stats div {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #board {
+    --size: min(
+      calc((100vw - 24px - (var(--cols) - 1) * 3px) / var(--cols)),
+      calc((100dvh - 250px) / var(--rows) - 3px),
+      60px
+    );
+    display: grid;
+    grid-template-columns: repeat(var(--cols), var(--size));
+    grid-auto-rows: var(--size);
+    gap: 3px;
+    margin-block: auto;
+  }
+  .tile {
+    display: grid;
+    place-items: center;
+    border-radius: 22%;
+    background: var(--accent);
+    color: var(--on-accent);
+    font-weight: 800;
+    font-size: calc(var(--size) * 0.5);
+  }
+  .tile .i {
+    width: 62%;
+    height: 62%;
+  }
+  .tile.pending {
+    opacity: 0.55;
+  }
+  .tile.open {
+    background: var(--card);
+    color: var(--text);
+  }
+  .over .tile:not(.open) {
+    opacity: 0.75;
+  }
+  .tile.hit {
+    background: #e5484d;
+    color: #fff;
+    opacity: 1 !important;
+  }
+  .n1 {
+    color: #4fd8eb !important;
+  }
+  .n2 {
+    color: #6fdc9c !important;
+  }
+  .n3 {
+    color: #ff8b8f !important;
+  }
+  .n4 {
+    color: #c4a7ff !important;
+  }
+  .n5,
+  .n6,
+  .n7,
+  .n8 {
+    color: #ffc466 !important;
+  }
+  #result {
+    min-height: 20px;
+    color: var(--dim);
+  }
+  .dock {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .seg {
+    display: flex;
+    gap: 4px;
+    padding: 4px;
+    border-radius: 30px;
+    background: var(--card);
+    border: 1px solid var(--line);
+  }
+  .seg button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-width: 80px;
+    height: 40px;
+    border-radius: 20px;
+    color: var(--dim);
+  }
+  .seg button.on {
+    background: var(--raised);
+    color: var(--accent);
+  }
+  ol {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    width: min(100%, 420px);
+  }
+  li {
+    display: grid;
+    grid-template-columns: 32px 1fr auto;
+    gap: 8px;
+    padding: 14px 12px;
+    border-bottom: 1px solid var(--line);
+    font-variant-numeric: tabular-nums;
+  }
+  li span:first-child {
+    color: var(--dim);
+  }
+  li span:nth-child(2) {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  li:first-child span {
+    color: var(--accent);
+    font-weight: 700;
+  }
+  #empty {
+    margin: 0;
+    color: var(--dim);
+  }
 </style>
-<div id="status">Loading…</div>
-<div id="board"></div>
-<button id="new">New game</button> <button id="flag">🚩 Flag mode</button>
-<h3>Leaderboard</h3>
-<button id="fastest">Fastest</button> <button id="wins">Most wins</button>
-<br><ol id="scores"></ol>
+
+<svg hidden>
+  <symbol id="paw" viewBox="0 0 24 24">
+    <ellipse cx="4.5" cy="10" rx="2.3" ry="2.9" />
+    <ellipse cx="9" cy="5.5" rx="2.3" ry="3" />
+    <ellipse cx="15" cy="5.5" rx="2.3" ry="3" />
+    <ellipse cx="19.500" cy="10" rx="2.3" ry="2.900" />
+    <path
+      d="M12 11c3.500 0 6.500 4 6.500 7 0 4-4 2.500-6.500 2.500S5.500 22 5.500 18c0-3 3-7 6.500-7z"
+    />
+  </symbol>
+  <symbol id="cat" viewBox="0 0 24 24">
+    <path
+      fill-rule="evenodd"
+      d="M3 3l6 3.500a11 11 0 0 1 6 0L21 3v10c0 5-4 8-9 8s-9-3-9-8zm4.500 8.500l3 2.200c.3-1.700-1-2.800-3-2.200zm9 0c-2-.6-3.300.5-3 2.200z"
+    />
+  </symbol>
+  <symbol id="list" viewBox="0 0 24 24">
+    <path
+      d="M3 5h3v3H3zm6 0h12v3H9zm-6 5.500h3v3H3zm6 0h12v3H9zM3 16h3v3H3zm6 0h12v3H9z"
+    />
+  </symbol>
+  <symbol id="back" viewBox="0 0 24 24">
+    <path d="M20 11H7.800l5.600-5.600L12 4l-8 8 8 8 1.400-1.400L7.800 13H20z" />
+  </symbol>
+  <symbol id="left-i" viewBox="0 0 24 24">
+    <path d="M15.400 7.400 14 6l-6 6 6 6 1.400-1.400L10.800 12z" />
+  </symbol>
+  <symbol id="right-i" viewBox="0 0 24 24">
+    <path d="M10 6 8.600 7.400 13.200 12l-4.600 4.600L10 18l6-6z" />
+  </symbol>
+  <symbol id="redo" viewBox="0 0 24 24">
+    <path
+      d="M17.700 6.300A8 8 0 1 0 20 12h-2a6 6 0 1 1-1.800-4.300L13 11h7V4z"
+    />
+  </symbol>
+</svg>
+
+<main id="home">
+  <svg class="logo" aria-hidden="true"><use href="#paw" /></svg>
+  <h1>meowsweeper</h1>
+  <div class="picker">
+    <button class="round" data-step="-1" aria-label="Easier">
+      <svg class="i"><use href="#left-i" /></svg>
+    </button>
+    <div><span class="level-name"></span><span class="level-info"></span></div>
+    <button class="round" data-step="1" aria-label="Harder">
+      <svg class="i"><use href="#right-i" /></svg>
+    </button>
+  </div>
+  <button id="start" class="main" disabled>Loading…</button>
+  <button id="open-times" class="round" aria-label="Leaderboard" disabled>
+    <svg class="i"><use href="#list" /></svg>
+  </button>
+</main>
+
+<main id="play" hidden>
+  <div class="bar">
+    <button class="round" data-home aria-label="Back">
+      <svg class="i"><use href="#back" /></svg>
+    </button>
+    <div class="stats">
+      <div>
+        <svg class="i"><use href="#cat" /></svg><span id="left"></span>
+      </div>
+      <div id="time"></div>
+    </div>
+    <button id="again" class="round" aria-label="New game">
+      <svg class="i"><use href="#redo" /></svg>
+    </button>
+  </div>
+  <div id="board"></div>
+  <div id="result" role="status"></div>
+  <div class="seg">
+    <button id="dig" class="on">Dig</button>
+    <button id="flag">
+      <svg class="i"><use href="#paw" /></svg>Flag
+    </button>
+  </div>
+</main>
+
+<main id="times" hidden>
+  <div class="bar">
+    <button class="round" data-home aria-label="Back">
+      <svg class="i"><use href="#back" /></svg>
+    </button>
+    <h2>Leaderboard</h2>
+    <span style="width: 44px"></span>
+  </div>
+  <div class="picker">
+    <button class="round" data-step="-1" aria-label="Easier">
+      <svg class="i"><use href="#left-i" /></svg>
+    </button>
+    <div><span class="level-name"></span><span class="level-info"></span></div>
+    <button class="round" data-step="1" aria-label="Harder">
+      <svg class="i"><use href="#right-i" /></svg>
+    </button>
+  </div>
+  <div class="seg">
+    <button id="fastest" class="on">Fastest</button
+    ><button id="wins">Most wins</button>
+  </div>
+  <ol id="scores"></ol>
+  <p id="empty"></p>
+</main>
 <script type="module" src="app.js"></script>

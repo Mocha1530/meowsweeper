@@ -1,0 +1,1 @@
+ALTER TABLE games ADD COLUMN level TEXT NOT NULL DEFAULT 'kitten';
