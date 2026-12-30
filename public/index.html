@@ -276,6 +276,9 @@
   .tile { -webkit-touch-callout:none; touch-action:manipulation; }
   li.you { background:var(--raised); border-radius:10px; }
   li.you span { color:var(--accent); }
+  #watch { height:36px; padding:0 16px; border-radius:18px; border:1px solid var(--accent); color:var(--accent); font-weight:700; }
+  #viewers, #notice { color:var(--dim); font-size:13px; margin:0; }
+  #viewers:empty, #notice:empty { display:none; }
 </style>
 
 <svg hidden>
@@ -329,6 +332,7 @@
   </div>
   <button id="start" class="main" disabled>Loading…</button>
   <button id="daily" class="main alt" disabled>Daily board</button>
+  <p id="notice" role="status"></p>
   <button id="open-times" class="round" aria-label="Leaderboard" disabled>
     <svg class="i"><use href="#list" /></svg>
   </button>
@@ -350,8 +354,8 @@
     </button>
   </div>
   <div id="board"></div>
-  <div class="outcome"><div id="result" role="status"></div><button id="share" hidden>Share</button></div>
-  <div class="seg">
+  <div class="outcome"><span id="viewers"></span><button id="watch">Watch me</button><div id="result" role="status"></div><button id="share" hidden>Share</button></div>
+  <div class="seg" id="tools">
     <button id="dig" class="on">Dig</button>
     <button id="flag">
       <svg class="i"><use href="#paw" /></svg>Flag

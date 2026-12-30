@@ -4,6 +4,7 @@ import { LEVELS, DAILY, DAILY_START, neighbours } from "../src/game.js";
 const $ = (id) => document.getElementById(id);
 const keys = Object.keys(LEVELS);
 let sdk,
+  spectating,
   session,
   scope = "global",
   levelIndex = 0,
@@ -109,12 +110,11 @@ function addTile(g, i) {
   return b;
 }
 
-function newGame(daily = false) {
+function setupBoard(key, level, { daily = false, viewer = false } = {}) {
   if (game) clearInterval(game.timer);
   document.querySelector(".confetti")?.remove();
-  const key = daily ? "daily" : keys[levelIndex],
-    level = daily ? DAILY : LEVELS[key];
   const g = (game = {
+    viewer,
     key,
     level,
     daily,
@@ -133,9 +133,19 @@ function newGame(daily = false) {
   $("time").textContent = "0.0s";
   $("result").textContent = daily ? "Loading today's board…" : "";
   $("share").hidden = true;
-  $("again").style.visibility = daily ? "hidden" : "visible";
+  $("again").style.visibility = daily || viewer ? "hidden" : "visible";
+  $("watch").hidden = daily || viewer;
+  $("tools").hidden = viewer;
+  $("viewers").textContent = "";
+  $("notice").textContent = "";
   updateCount(g);
   show("play");
+  return g;
+}
+
+function newGame(daily = false) {
+  const key = daily ? "daily" : keys[levelIndex];
+  const g = setupBoard(key, daily ? DAILY : LEVELS[key], { daily });
   // Connect early so the first tap doesn't pay for it.
   if (daily) startDaily(g);
   else connect().catch(() => {});
@@ -176,15 +186,16 @@ function setFlag(g, i, on) {
   g.cells[i].innerHTML = on ? icon("paw") : "";
   if (on) navigator.vibrate?.(10);
   updateCount(g);
+  if (!g.over) sendFlags();
 }
 
 function toggleFlag(g, i) {
-  if (!g.over && !g.open.has(i) && !g.queued.has(i))
+  if (!g.viewer && !g.over && !g.open.has(i) && !g.queued.has(i))
     setFlag(g, i, !g.flags.has(i));
 }
 
 function press(g, i) {
-  if (g.over) return;
+  if (g.over || g.viewer) return;
   if (!g.open.has(i)) {
     if ($("flag").classList.contains("on")) return toggleFlag(g, i);
     if (!g.flags.has(i)) send(g, i);
@@ -214,6 +225,7 @@ function connect() {
     ws.onmessage = (e) => {
       const { id, ready, error, ...result } = JSON.parse(e.data);
       if (ready) return resolve(ws);
+      if (result.viewers !== undefined) return setViewers(result.viewers);
       const move = waiting.get(id);
       if (!move) return;
       waiting.delete(id);
@@ -260,6 +272,87 @@ async function send(g, cell, flags) {
   }
 }
 
+function sendFlags() {
+  const g = game;
+  if (!g?.shared || g.viewer) return;
+  clearTimeout(g.flagTimer);
+  // Batched, so a burst of flags is one message.
+  g.flagTimer = setTimeout(async () => {
+    const ws = await connect().catch(() => null);
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "flags", gameId: g.id, flags: [...g.flags] }));
+  }, 150);
+}
+
+function setViewers(n) {
+  $("viewers").textContent = n ? `${n} watching` : "";
+  if (n) sendFlags();
+}
+
+async function invite() {
+  const g = game;
+  try {
+    const { code } = await request({ type: "invite", gameId: g.id, level: g.key });
+    g.shared = true;
+    await sdk.commands.shareLink({
+      message: `Watch me play ${g.level.name} on meowsweeper 🐾`,
+      custom_id: `w:${session.split(".")[0]}:${code}`,
+    });
+  } catch (e) {
+    if (g === game) $("result").textContent = e.message || "Couldn't open sharing";
+  }
+}
+
+// Watching uses its own socket to the other player's room.
+function watchGame(host, code) {
+  const scheme = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${scheme}://${location.host}/api/socket?user=${host}`);
+  let g, name;
+  const previous = spectating;
+  spectating = { ws, host, code };
+  previous?.ws.close();
+  const current = () => spectating?.ws === ws;
+  ws.onopen = () => ws.send(JSON.stringify({ auth: session, watch: code }));
+  ws.onmessage = (e) => {
+    if (!current()) return;
+    const msg = JSON.parse(e.data);
+    if (msg.watching !== undefined) {
+      name = msg.watching;
+      g = setupBoard(msg.level, LEVELS[msg.level], { viewer: true });
+      if (msg.state) apply(g, msg.state, msg.state.hit ?? 0, msg.state.status !== "playing");
+      if (!g.over) $("result").textContent = `Watching ${name}`;
+    } else if (msg.state && g) {
+      apply(g, msg.state, msg.from);
+      if (!g.over) $("result").textContent = `Watching ${name}`;
+    } else if (msg.flags && g && !g.over) {
+      const flags = new Set(msg.flags);
+      g.cells.forEach((_, i) => {
+        if (!g.open.has(i) && g.flags.has(i) !== flags.has(i)) setFlag(g, i, flags.has(i));
+      });
+    }
+  };
+  ws.onclose = (e) => {
+    if (!current() || g?.over) return;
+    if (g) clearInterval(g.timer);
+    const reason = e.code === 4004 ? "This game has ended" : e.code === 4005 ? "Too many people are watching" : null;
+    if (!g) {
+      // Nothing to show yet, so say why on the home screen.
+      $("notice").textContent = reason || "Couldn't join the game";
+      return;
+    }
+    $("result").textContent = reason || "Reconnecting…";
+    if (!reason) setTimeout(() => current() && watchGame(host, code), 2000);
+  };
+}
+
+function leave() {
+  if (game) clearInterval(game.timer);
+  game = null;
+  const watching = spectating;
+  spectating = null;
+  watching?.ws.close();
+  show("home");
+}
+
 // Delay grows with distance from the tapped tile, so changes ripple outwards.
 function ripple(g, el, from, to) {
   const { cols } = g.level;
@@ -293,7 +386,7 @@ function apply(g, r, from, replay = false) {
   if (r.status === "playing") {
     if (!g.timer) {
       // A resumed daily board carries on from where the clock already is.
-      const start = performance.now() - (g.daily ? r.elapsed : 0);
+      const start = performance.now() - (g.daily || g.viewer ? r.elapsed : 0);
       g.timer = setInterval(
         () =>
           ($("time").textContent =
@@ -319,7 +412,9 @@ function apply(g, r, from, replay = false) {
   $("time").textContent = seconds(r.time);
   const lost = g.daily ? "You woke a cat. New board tomorrow." : "You woke a cat.";
   $("result").textContent = r.status !== "won" ? lost : r.best ? "New personal best!" : "Purrfect clear!";
-  $("share").hidden = r.status !== "won";
+  $("share").hidden = g.viewer || r.status !== "won";
+  $("watch").hidden = true;
+  if (g.viewer) $("result").textContent = r.status === "won" ? "They cleared it!" : "They woke a cat.";
 }
 
 async function start() {
@@ -340,17 +435,16 @@ async function start() {
   await sdk.commands.authenticate({ access_token: login.access_token });
   $("start").disabled = $("open-times").disabled = $("daily").disabled = false;
   $("start").textContent = "New game";
+  // Opened from a "watch me" link.
+  const link = /^w:(\d{1,20}):([0-9a-f]{12})$/.exec(sdk.customId || "");
+  if (link && link[1] !== session.split(".")[0]) watchGame(link[1], link[2]);
 }
 
 setLevel(0);
 for (const b of document.querySelectorAll("[data-step]"))
   b.onclick = () => setLevel(Number(b.dataset.step));
-for (const b of document.querySelectorAll("[data-home]"))
-  b.onclick = () => {
-    if (game) clearInterval(game.timer);
-    game = null;
-    show("home");
-  };
+for (const b of document.querySelectorAll("[data-home]")) b.onclick = leave;
+$("watch").onclick = invite;
 $("start").onclick = $("again").onclick = () => newGame();
 $("daily").onclick = () => newGame(true);
 $("share").onclick = share;

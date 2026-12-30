@@ -50,15 +50,15 @@ async function leaderboard(env, user, params) {
   if (server && !user.guild) return json({ error: "no server" }, 400);
 
   const top = async (score, order) => {
-    const table = daily ? "daily" : "games";
-    const filter = daily ? "day = ?" : "level = ?";
+    const table = daily ? "daily" : "scores";
+    const filter = daily ? "status = 'won' AND day = ?" : "level = ?";
     const members = server ? "AND user_id IN (SELECT user_id FROM members WHERE guild_id = ?)" : "";
     const binds = [daily ? new Date().toISOString().slice(0, 10) : level, ...(server ? [user.guild] : []), user.id];
     const { results } = await env.DB.prepare(
-      `WITH scores AS (
-         SELECT user_id, ${score} AS score FROM ${table} WHERE status = 'won' AND ${filter} ${members} GROUP BY user_id
+      `WITH picked AS (
+         SELECT user_id, ${score} AS score FROM ${table} WHERE ${filter} ${members}
        ), ranked AS (
-         SELECT user_id, score, RANK() OVER (ORDER BY score ${order}) AS rank FROM scores
+         SELECT user_id, score, RANK() OVER (ORDER BY score ${order}) AS rank FROM picked
        )
        SELECT u.name, r.score, r.rank, r.user_id = ? AS you FROM ranked r JOIN users u ON u.id = r.user_id
        WHERE r.rank <= 10 OR you ORDER BY r.rank`
@@ -69,8 +69,8 @@ async function leaderboard(env, user, params) {
     return rows;
   };
   return json({
-    fastest: await top("MIN(time_ms)", "ASC"),
-    wins: daily ? [] : await top("COUNT(*)", "DESC"),
+    fastest: await top(daily ? "time_ms" : "best_ms", "ASC"),
+    wins: daily ? [] : await top("wins", "DESC"),
   });
 }
 

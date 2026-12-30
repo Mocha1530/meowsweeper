@@ -36,6 +36,8 @@ function view(game, level) {
   };
 }
 
+const MAX_VIEWERS = 20;
+
 // One Room per player. It holds their current game and talks to them over a WebSocket.
 export class Room extends DurableObject {
   async fetch(req) {
@@ -50,17 +52,32 @@ export class Room extends DurableObject {
   async webSocketMessage(ws, raw) {
     let msg;
     try { msg = JSON.parse(raw); } catch { return ws.close(1003, "bad message"); }
-    const { user, authed } = ws.deserializeAttachment();
+    const { user, authed, viewing } = ws.deserializeAttachment();
+    // Viewers only watch: nothing they send after joining does anything.
+    if (viewing) return;
 
     // The first message proves who is connected, which keeps the token out of logged URLs.
     if (!authed) {
-      if ((await verifySession(msg?.auth, this.env.SESSION_SECRET))?.id !== user) return ws.close(4001, "unauthorized");
+      const who = await verifySession(msg?.auth, this.env.SESSION_SECRET);
+      if (!who) return ws.close(4001, "unauthorized");
+      if (msg.watch !== undefined) return this.join(ws, user, msg.watch);
+      if (who.id !== user) return ws.close(4001, "unauthorized");
       ws.serializeAttachment({ user, authed: true });
-      return ws.send(JSON.stringify({ ready: true }));
+      ws.send(JSON.stringify({ ready: true }));
+      return this.countViewers();
     }
 
+    if (msg.type === "flags") return this.relayFlags(msg);
+
     let result;
-    try { result = await (msg.daily ? this.daily(user, msg) : this.move(user, msg)); }
+    try {
+      if (msg.type === "invite") result = await this.invite(msg);
+      else if (msg.daily) {
+        // The daily board is never shown to viewers, so starting it ends any watch.
+        await this.endWatch();
+        result = await this.daily(user, msg);
+      } else result = await this.move(user, msg);
+    }
     catch (e) { console.error(e); result = { error: "something went wrong" }; }
     ws.send(JSON.stringify({ id: msg.id, ...result }));
   }
@@ -71,6 +88,9 @@ export class Room extends DurableObject {
     if (!Number.isInteger(cell) || cell < 0 || cell >= level.cols * level.rows) return { error: "bad cell" };
 
     this.game ??= await this.ctx.storage.get("game");
+    // A move in a different game means the watched one is over.
+    const watch = await this.watch();
+    if (watch && watch.gameId !== gameId) await this.endWatch();
     let game = this.game;
     if (game?.id !== gameId) {
       // Reroll boards the first tap would clear outright, which would score 0.00s.
@@ -87,15 +107,90 @@ export class Room extends DurableObject {
     let best = false;
     if (next.status === "won") {
       const previous = await this.env.DB.prepare(
-        "SELECT MIN(time_ms) AS time FROM games WHERE user_id = ? AND level = ? AND status = 'won'"
-      ).bind(user, key).first();
-      best = previous.time === null || next.time < previous.time;
+        "SELECT best_ms FROM scores WHERE level = ? AND user_id = ?"
+      ).bind(key, user).first();
+      best = !previous || next.time < previous.best_ms;
       await this.env.DB.prepare("INSERT OR IGNORE INTO games (id, user_id, level, status, time_ms) VALUES (?, ?, ?, 'won', ?)")
         .bind(gameId, user, key, next.time).run();
     }
     this.game = next;
     await this.ctx.storage.put("game", next);
-    return { ...view(next, level), best };
+    const state = view(next, level);
+    if (watch?.gameId === gameId) {
+      this.toViewers({ state, level: key, from: cell });
+      // The code stops working once the game ends. Those already watching see the result.
+      if (next.status !== "playing") await this.ctx.storage.delete("watch");
+    }
+    return { ...state, best };
+  }
+
+  async watch() {
+    const watch = await this.ctx.storage.get("watch");
+    return watch && watch.expires > Date.now() ? watch : null;
+  }
+
+  viewers() {
+    return this.ctx.getWebSockets().filter((s) => s.readyState === 1 && s.deserializeAttachment()?.viewing);
+  }
+
+  hosts() {
+    return this.ctx.getWebSockets().filter((s) => {
+      const a = s.deserializeAttachment();
+      return s.readyState === 1 && a?.authed && !a.viewing;
+    });
+  }
+
+  toViewers(data) {
+    for (const s of this.viewers()) s.send(JSON.stringify(data));
+  }
+
+  // Tells the player how many are watching. They answer a rise by sending their flags.
+  countViewers(leaving) {
+    const viewers = this.viewers().filter((s) => s !== leaving).length;
+    for (const s of this.hosts()) s.send(JSON.stringify({ viewers }));
+  }
+
+  async invite({ gameId, level }) {
+    if (!Object.hasOwn(LEVELS, level) || typeof gameId !== "string" || !/^[0-9a-f-]{36}$/.test(gameId)) return { error: "bad request" };
+    this.game ??= await this.ctx.storage.get("game");
+    if (this.game?.id === gameId && this.game.status !== "playing") return { error: "game is over" };
+    let watch = await this.watch();
+    if (watch?.gameId !== gameId) {
+      await this.endWatch();
+      const code = [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
+      watch = { code, gameId, level, expires: Date.now() + 3600e3 };
+      await this.ctx.storage.put("watch", watch);
+    }
+    return { code: watch.code };
+  }
+
+  async join(ws, user, code) {
+    const watch = await this.watch();
+    if (!watch || watch.code !== code) return ws.close(4004, "ended");
+    if (this.viewers().length >= MAX_VIEWERS) return ws.close(4005, "full");
+    ws.serializeAttachment({ user, authed: true, viewing: true });
+    this.game ??= await this.ctx.storage.get("game");
+    const player = await this.env.DB.prepare("SELECT name FROM users WHERE id = ?").bind(user).first();
+    const state = this.game?.id === watch.gameId ? view(this.game, LEVELS[watch.level]) : null;
+    ws.send(JSON.stringify({ watching: player?.name || "Someone", level: watch.level, state }));
+    this.countViewers();
+  }
+
+  async relayFlags({ gameId, flags }) {
+    const watch = await this.watch();
+    if (watch?.gameId !== gameId || !Array.isArray(flags) || flags.length > 216) return;
+    this.toViewers({ flags: flags.filter(Number.isInteger) });
+  }
+
+  async endWatch() {
+    if (!(await this.ctx.storage.get("watch"))) return;
+    await this.ctx.storage.delete("watch");
+    for (const s of this.viewers()) s.close(4004, "ended");
+    this.countViewers();
+  }
+
+  webSocketClose(ws) {
+    if (ws.deserializeAttachment()?.viewing) this.countViewers(ws);
   }
 
   // Without a cell this starts or resumes today's board. With one, it is a move.
