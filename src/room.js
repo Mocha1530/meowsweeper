@@ -37,6 +37,8 @@ function view(game, level) {
 }
 
 const MAX_VIEWERS = 20;
+// A link stops working after this long without a game.
+const IDLE_MS = 2 * 3600e3;
 
 // One Room per player. It holds their current game and talks to them over a WebSocket.
 export class Room extends DurableObject {
@@ -63,7 +65,7 @@ export class Room extends DurableObject {
       if (msg.watch !== undefined) return this.join(ws, user, msg.watch);
       if (who.id !== user) return ws.close(4001, "unauthorized");
       ws.serializeAttachment({ user, authed: true });
-      ws.send(JSON.stringify({ ready: true }));
+      ws.send(JSON.stringify({ ready: true, sharing: Boolean(await this.watch()) }));
       return this.countViewers();
     }
 
@@ -71,10 +73,12 @@ export class Room extends DurableObject {
 
     let result;
     try {
+      if (msg.type === "board") return await this.showBoard(msg);
+      if (msg.type === "stop") return await this.endWatch();
       if (msg.type === "invite") result = await this.invite(msg);
       else if (msg.daily) {
-        // The daily board is never shown to viewers, so starting it ends any watch.
-        await this.endWatch();
+        // The daily board is never shown to viewers. They are told to wait instead.
+        await this.showBoard({ daily: true });
         result = await this.daily(user, msg);
       } else result = await this.move(user, msg);
     }
@@ -88,9 +92,6 @@ export class Room extends DurableObject {
     if (!Number.isInteger(cell) || cell < 0 || cell >= level.cols * level.rows) return { error: "bad cell" };
 
     this.game ??= await this.ctx.storage.get("game");
-    // A move in a different game means the watched one is over.
-    const watch = await this.watch();
-    if (watch && watch.gameId !== gameId) await this.endWatch();
     let game = this.game;
     if (game?.id !== gameId) {
       // Reroll boards the first tap would clear outright, which would score 0.00s.
@@ -116,11 +117,7 @@ export class Room extends DurableObject {
     this.game = next;
     await this.ctx.storage.put("game", next);
     const state = view(next, level);
-    if (watch?.gameId === gameId) {
-      this.toViewers({ state, level: key, from: cell });
-      // The code stops working once the game ends. Those already watching see the result.
-      if (next.status !== "playing") await this.ctx.storage.delete("watch");
-    }
+    if (await this.showBoard({ gameId, level: key }, false)) this.toViewers({ state, gameId, level: key, from: cell });
     return { ...state, best };
   }
 
@@ -150,18 +147,36 @@ export class Room extends DurableObject {
     for (const s of this.hosts()) s.send(JSON.stringify({ viewers }));
   }
 
-  async invite({ gameId, level }) {
-    if (!Object.hasOwn(LEVELS, level) || typeof gameId !== "string" || !/^[0-9a-f-]{36}$/.test(gameId)) return { error: "bad request" };
-    this.game ??= await this.ctx.storage.get("game");
-    if (this.game?.id === gameId && this.game.status !== "playing") return { error: "game is over" };
+  async invite(board) {
     let watch = await this.watch();
-    if (watch?.gameId !== gameId) {
+    if (!watch) {
       await this.endWatch();
       const code = [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
-      watch = { code, gameId, level, expires: Date.now() + 3600e3 };
+      watch = { code, expires: Date.now() + IDLE_MS };
       await this.ctx.storage.put("watch", watch);
     }
+    await this.showBoard(board, false);
     return { code: watch.code };
+  }
+
+  // Records which board the player is on. Returns whether anyone is allowed to see it.
+  async showBoard({ gameId, level, daily }, announce = true) {
+    const watch = await this.watch();
+    if (!watch) {
+      await this.endWatch();
+      return false;
+    }
+    if (!daily && (!Object.hasOwn(LEVELS, level) || typeof gameId !== "string" || !/^[0-9a-f-]{36}$/.test(gameId))) return false;
+    // Only written when it needs to be, to save row writes.
+    if (watch.expires - Date.now() < IDLE_MS / 2)
+      await this.ctx.storage.put("watch", { ...watch, expires: Date.now() + IDLE_MS });
+    const board = daily ? { paused: true } : { gameId, level };
+    const current = await this.ctx.storage.get("current");
+    if (current?.gameId !== board.gameId || current?.paused !== board.paused) {
+      await this.ctx.storage.put("current", board);
+      if (announce) this.toViewers(board);
+    }
+    return true;
   }
 
   async join(ws, user, code) {
@@ -171,20 +186,20 @@ export class Room extends DurableObject {
     ws.serializeAttachment({ user, authed: true, viewing: true });
     this.game ??= await this.ctx.storage.get("game");
     const player = await this.env.DB.prepare("SELECT name FROM users WHERE id = ?").bind(user).first();
-    const state = this.game?.id === watch.gameId ? view(this.game, LEVELS[watch.level]) : null;
-    ws.send(JSON.stringify({ watching: player?.name || "Someone", level: watch.level, state }));
+    const current = (await this.ctx.storage.get("current")) || { paused: true };
+    const state = current.gameId && this.game?.id === current.gameId ? view(this.game, LEVELS[current.level]) : null;
+    ws.send(JSON.stringify({ watching: player?.name || "Someone", ...current, state }));
     this.countViewers();
   }
 
   async relayFlags({ gameId, flags }) {
-    const watch = await this.watch();
-    if (watch?.gameId !== gameId || !Array.isArray(flags) || flags.length > 216) return;
+    if (!(await this.watch()) || (await this.ctx.storage.get("current"))?.gameId !== gameId || !Array.isArray(flags) || flags.length > 216) return;
     this.toViewers({ flags: flags.filter(Number.isInteger) });
   }
 
   async endWatch() {
     if (!(await this.ctx.storage.get("watch"))) return;
-    await this.ctx.storage.delete("watch");
+    await this.ctx.storage.delete(["watch", "current"]);
     for (const s of this.viewers()) s.close(4004, "ended");
     this.countViewers();
   }

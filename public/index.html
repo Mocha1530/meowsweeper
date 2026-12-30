@@ -279,6 +279,8 @@
   #watch { height:36px; padding:0 16px; border-radius:18px; border:1px solid var(--accent); color:var(--accent); font-weight:700; }
   #viewers, #notice { color:var(--dim); font-size:13px; margin:0; }
   #viewers:empty, #notice:empty { display:none; }
+  .outcome { flex-wrap:wrap; }
+  #stop { height:36px; padding:0 12px; color:var(--dim); }
 </style>
 
 <svg hidden>
@@ -354,7 +356,7 @@
     </button>
   </div>
   <div id="board"></div>
-  <div class="outcome"><span id="viewers"></span><button id="watch">Watch me</button><div id="result" role="status"></div><button id="share" hidden>Share</button></div>
+  <div class="outcome"><span id="viewers"></span><button id="watch">Watch me</button><button id="stop" hidden>Stop</button><div id="result" role="status"></div><button id="share" hidden>Share</button></div>
   <div class="seg" id="tools">
     <button id="dig" class="on">Dig</button>
     <button id="flag">

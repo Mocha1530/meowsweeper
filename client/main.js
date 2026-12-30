@@ -5,6 +5,7 @@ const $ = (id) => document.getElementById(id);
 const keys = Object.keys(LEVELS);
 let sdk,
   spectating,
+  sharing = false,
   session,
   scope = "global",
   levelIndex = 0,
@@ -136,7 +137,8 @@ function setupBoard(key, level, { daily = false, viewer = false } = {}) {
   $("again").style.visibility = daily || viewer ? "hidden" : "visible";
   $("watch").hidden = daily || viewer;
   $("tools").hidden = viewer;
-  $("viewers").textContent = "";
+  if (viewer) $("viewers").textContent = "";
+  $("stop").hidden = viewer || !sharing;
   $("notice").textContent = "";
   updateCount(g);
   show("play");
@@ -147,8 +149,13 @@ function newGame(daily = false) {
   const key = daily ? "daily" : keys[levelIndex];
   const g = setupBoard(key, daily ? DAILY : LEVELS[key], { daily });
   // Connect early so the first tap doesn't pay for it.
+  // Viewers follow along to the new board.
+  connect()
+    .then(() => {
+      if (sharing && game === g) tell(daily ? { type: "board", daily: true } : { type: "board", gameId: g.id, level: g.key });
+    })
+    .catch(() => {});
   if (daily) startDaily(g);
-  else connect().catch(() => {});
 }
 
 async function startDaily(g) {
@@ -224,7 +231,10 @@ function connect() {
     ws.onopen = () => ws.send(JSON.stringify({ auth: session }));
     ws.onmessage = (e) => {
       const { id, ready, error, ...result } = JSON.parse(e.data);
-      if (ready) return resolve(ws);
+      if (ready) {
+        setSharing(result.sharing);
+        return resolve(ws);
+      }
       if (result.viewers !== undefined) return setViewers(result.viewers);
       const move = waiting.get(id);
       if (!move) return;
@@ -274,7 +284,7 @@ async function send(g, cell, flags) {
 
 function sendFlags() {
   const g = game;
-  if (!g?.shared || g.viewer) return;
+  if (!sharing || !g || g.viewer || g.daily) return;
   clearTimeout(g.flagTimer);
   // Batched, so a burst of flags is one message.
   g.flagTimer = setTimeout(async () => {
@@ -288,13 +298,26 @@ function setViewers(n) {
   if (n) sendFlags();
 }
 
+function setSharing(on) {
+  sharing = on;
+  $("stop").hidden = !on || Boolean(game?.viewer);
+  if (!on) $("viewers").textContent = "";
+}
+
+// Sends a message that needs no reply.
+async function tell(message) {
+  const ws = await connect().catch(() => null);
+  if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
+}
+
 async function invite() {
   const g = game;
   try {
     const { code } = await request({ type: "invite", gameId: g.id, level: g.key });
-    g.shared = true;
+    setSharing(true);
+    sendFlags();
     await sdk.commands.shareLink({
-      message: `Watch me play ${g.level.name} on meowsweeper 🐾`,
+      message: "Watch me play meowsweeper 🐾",
       custom_id: `w:${session.split(".")[0]}:${code}`,
     });
   } catch (e) {
@@ -311,18 +334,34 @@ function watchGame(host, code) {
   spectating = { ws, host, code };
   previous?.ws.close();
   const current = () => spectating?.ws === ws;
+  const status = () => {
+    if (!g.over) $("result").textContent = `Watching ${name}`;
+  };
+  // Starts a fresh board whenever the player moves on to another game.
+  const sync = ({ gameId, level, paused, state, from }) => {
+    if (paused) {
+      g ??= setupBoard("kitten", LEVELS.kitten, { viewer: true });
+      clearInterval(g.timer);
+      $("result").textContent = `${name} isn't on a board you can watch yet`;
+      return;
+    }
+    const joining = g?.id !== gameId;
+    if (joining) {
+      g = setupBoard(level, LEVELS[level], { viewer: true });
+      g.id = gameId;
+    }
+    if (state) apply(g, state, from ?? state.hit ?? 0, joining && from === undefined && state.status !== "playing");
+    status();
+  };
   ws.onopen = () => ws.send(JSON.stringify({ auth: session, watch: code }));
   ws.onmessage = (e) => {
     if (!current()) return;
     const msg = JSON.parse(e.data);
     if (msg.watching !== undefined) {
       name = msg.watching;
-      g = setupBoard(msg.level, LEVELS[msg.level], { viewer: true });
-      if (msg.state) apply(g, msg.state, msg.state.hit ?? 0, msg.state.status !== "playing");
-      if (!g.over) $("result").textContent = `Watching ${name}`;
-    } else if (msg.state && g) {
-      apply(g, msg.state, msg.from);
-      if (!g.over) $("result").textContent = `Watching ${name}`;
+      sync(msg);
+    } else if (msg.gameId || msg.paused) {
+      sync(msg);
     } else if (msg.flags && g && !g.over) {
       const flags = new Set(msg.flags);
       g.cells.forEach((_, i) => {
@@ -331,12 +370,12 @@ function watchGame(host, code) {
     }
   };
   ws.onclose = (e) => {
-    if (!current() || g?.over) return;
+    if (!current()) return;
     if (g) clearInterval(g.timer);
-    const reason = e.code === 4004 ? "This game has ended" : e.code === 4005 ? "Too many people are watching" : null;
+    const reason = e.code === 4004 ? `${name || "The player"} stopped sharing` : e.code === 4005 ? "Too many people are watching" : null;
     if (!g) {
       // Nothing to show yet, so say why on the home screen.
-      $("notice").textContent = reason || "Couldn't join the game";
+      $("notice").textContent = e.code === 4004 ? "This link has expired" : reason || "Couldn't join the game";
       return;
     }
     $("result").textContent = reason || "Reconnecting…";
@@ -413,7 +452,6 @@ function apply(g, r, from, replay = false) {
   const lost = g.daily ? "You woke a cat. New board tomorrow." : "You woke a cat.";
   $("result").textContent = r.status !== "won" ? lost : r.best ? "New personal best!" : "Purrfect clear!";
   $("share").hidden = g.viewer || r.status !== "won";
-  $("watch").hidden = true;
   if (g.viewer) $("result").textContent = r.status === "won" ? "They cleared it!" : "They woke a cat.";
 }
 
@@ -445,6 +483,10 @@ for (const b of document.querySelectorAll("[data-step]"))
   b.onclick = () => setLevel(Number(b.dataset.step));
 for (const b of document.querySelectorAll("[data-home]")) b.onclick = leave;
 $("watch").onclick = invite;
+$("stop").onclick = () => {
+  tell({ type: "stop" });
+  setSharing(false);
+};
 $("start").onclick = $("again").onclick = () => newGame();
 $("daily").onclick = () => newGame(true);
 $("share").onclick = share;
